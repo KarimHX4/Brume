@@ -122,42 +122,92 @@ class FogOverlay : Overlay() {
         val s0 = (1.8 * Math.pow(2.0, f.toDouble())).toFloat()
         layer(mistA, mA, s0, f, c)            // petite échelle : apparaît en zoomant
         layer(mistB, mB, s0 * 2f, 1f - f, c)  // grande échelle : s'efface en zoomant
-        synchronized(Fog.lock) {
-            for ((k, bits) in Fog.chunks) {
-                val i0 = Fog.kci(k) * Fog.CH
-                val cj = Fog.kcj(k)
-                val lat0 = i0 * Fog.DLAT
-                val lat1 = (i0 + Fog.CH) * Fog.DLAT
-                if (lat1 < bb.latSouth || lat0 > bb.latNorth) continue
-                val dl = Fog.dLon(i0 + Fog.CH / 2)
-                val lon0 = cj * Fog.CH * dl
-                val lon1 = (cj + 1) * Fog.CH * dl
-                if (lon1 < bb.lonWest || lon0 > bb.lonEast) continue
-                gp.setCoords(lat0, lon0); pj.toPixels(gp, p0)
-                gp.setCoords(lat1, lon1); pj.toPixels(gp, p1)
-                val w = (p1.x - p0.x).toFloat()
-                val h = (p1.y - p0.y).toFloat()
-                if (abs(w) < 4f) {
-                    val cx = (p0.x + p1.x) / 2f; val cy = (p0.y + p1.y) / 2f
-                    c.drawRect(cx - 1.5f, cy - 1.5f, cx + 1.5f, cy + 1.5f, clear)
-                    continue
-                }
-                for (li in 0 until Fog.CH) rowDl[li] = Fog.dLon(i0 + li)
-                val cpx = abs(w) / Fog.CH
-                val sz = max(cpx * 1.25f, 2f)
-                val round = cpx >= 6f
-                val span = lon1 - lon0
-                Fog.forBits(bits) { li, lj ->
-                    val lon = (cj * Fog.CH + lj + 0.5) * rowDl[li]
-                    val x = p0.x + ((lon - lon0) / span * w).toFloat()
-                    val y = p0.y + (li + 0.5f) / Fog.CH * h
-                    if (round) { c.drawCircle(x, y, cpx * 1.9f, soft); c.drawCircle(x, y, cpx * 0.85f, clear) }
-                    else c.drawRect(x - sz / 2, y - sz / 2, x + sz / 2, y + sz / 2, clear)
-                }
-            }
-        }
+        drawRevealed(c, mv, pj, bb)
         c.restoreToCount(layer)
         if (Fog.showBorders) drawBorders(c, mv, pj)
+    }
+
+    // ---------- Zones dévoilées ----------
+    // Chaque bloc de 64×64 cellules devient une petite image (1 pixel = 1 cellule) gardée en cache
+    // et dessinée en une seule opération, étirée et lissée. Avant : un rectangle par cellule, soit
+    // des centaines de milliers d'appels par image → app figée (ANR) avec beaucoup de zones explorées.
+    private class Tile(val bmp: android.graphics.Bitmap, val hash: Int)
+    private val tiles = object : LinkedHashMap<Long, Tile>(512, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Long, Tile>?): Boolean = size > 3000
+    }
+    private val pix = ByteArray(Fog.CH * Fog.CH)
+    private val tileMatrix = Matrix()
+    private val src = FloatArray(6)
+    private val dst = FloatArray(6)
+    private val reveal = Paint(Paint.FILTER_BITMAP_FLAG).apply { xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_OUT) }
+    // Vue très dézoomée : blocs minuscules regroupés dans un seul masque basse résolution
+    private var coarse: android.graphics.Bitmap? = null
+    private var coarseBuf = ByteArray(0)
+    private val coarseRect = android.graphics.RectF()
+    private val COARSE = 4
+
+    private fun tileFor(k: Long, bits: ByteArray): android.graphics.Bitmap {
+        val h = java.util.Arrays.hashCode(bits)
+        val t = tiles[k]
+        if (t != null && t.hash == h) return t.bmp
+        java.util.Arrays.fill(pix, 0)
+        Fog.forBits(bits) { li, lj -> pix[li * Fog.CH + lj] = 0xFF.toByte() }
+        val bmp = t?.bmp ?: android.graphics.Bitmap.createBitmap(Fog.CH, Fog.CH, android.graphics.Bitmap.Config.ALPHA_8)
+        bmp.copyPixelsFromBuffer(java.nio.ByteBuffer.wrap(pix))
+        tiles[k] = Tile(bmp, h)
+        return bmp
+    }
+
+    private fun toScreen(lat: Double, lon: Double, pj: org.osmdroid.views.Projection, out: FloatArray, at: Int) {
+        gp.setCoords(lat, lon); pj.toPixels(gp, p0)
+        out[at] = p0.x.toFloat(); out[at + 1] = p0.y.toFloat()
+    }
+
+    private fun drawRevealed(c: Canvas, mv: MapView, pj: org.osmdroid.views.Projection, bb: org.osmdroid.util.BoundingBox) {
+        val W = maxOf(1, mv.width); val H = maxOf(1, mv.height)
+        val cw = W / COARSE + 1; val chh = H / COARSE + 1
+        if (coarse == null || coarse!!.width != cw || coarse!!.height != chh) {
+            coarse = android.graphics.Bitmap.createBitmap(cw, chh, android.graphics.Bitmap.Config.ALPHA_8)
+            coarseBuf = ByteArray(coarse!!.rowBytes * chh)
+        }
+        val stride = coarse!!.rowBytes
+        java.util.Arrays.fill(coarseBuf, 0)
+        var anyCoarse = false
+        val CH = Fog.CH
+        src[0] = 0f; src[1] = 0f; src[2] = CH.toFloat(); src[3] = 0f; src[4] = 0f; src[5] = CH.toFloat()
+        synchronized(Fog.lock) {
+            for ((k, bits) in Fog.chunks) {
+                val i0 = Fog.kci(k) * CH
+                val cj = Fog.kcj(k)
+                val lat0 = i0 * Fog.DLAT
+                val lat1 = (i0 + CH) * Fog.DLAT
+                if (lat1 < bb.latSouth || lat0 > bb.latNorth) continue
+                val dl0 = Fog.dLon(i0)
+                val dlTop = Fog.dLon(i0 + CH - 1)
+                val lonA = cj * CH * minOf(dl0, dlTop)
+                val lonB = (cj + 1) * CH * maxOf(dl0, dlTop)
+                if (maxOf(lonA, lonB) < bb.lonWest || minOf(lonA, lonB) > bb.lonEast) continue
+                // Coins du bloc à l'écran (chaque rangée a sa propre largeur en longitude)
+                toScreen(lat0, cj * CH * dl0, pj, dst, 0)
+                toScreen(lat0, (cj + 1) * CH * dl0, pj, dst, 2)
+                toScreen(lat1, cj * CH * dlTop, pj, dst, 4)
+                val wpx = abs(dst[2] - dst[0])
+                if (wpx < 3f) {
+                    // Bloc minuscule : un point dans le masque basse résolution
+                    val x = ((dst[0] + dst[2]) / 2 / COARSE).toInt()
+                    val y = ((dst[1] + dst[5]) / 2 / COARSE).toInt()
+                    if (x in 0 until cw && y in 0 until chh) { coarseBuf[y * stride + x] = 0xFF.toByte(); anyCoarse = true }
+                    continue
+                }
+                if (!tileMatrix.setPolyToPoly(src, 0, dst, 0, 3)) continue
+                c.drawBitmap(tileFor(k, bits), tileMatrix, reveal)
+            }
+        }
+        if (anyCoarse) {
+            coarse!!.copyPixelsFromBuffer(java.nio.ByteBuffer.wrap(coarseBuf))
+            coarseRect.set(0f, 0f, (cw * COARSE).toFloat(), (chh * COARSE).toFloat())
+            c.drawBitmap(coarse!!, null, coarseRect, reveal)
+        }
     }
 
     companion object {

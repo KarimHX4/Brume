@@ -70,9 +70,9 @@ object Io {
 
         fun flushBatch() {
             if (batch.isEmpty()) return
-            synchronized(Fog.lock) {
+            for (p in batch) synchronized(Fog.lock) {
                 val out = IntBuf()
-                for (p in batch) { Fog.addTrackPoint(prev, p, out); prev = p }
+                Fog.addTrackPoint(prev, p, out); prev = p
                 Fog.countNew(out)
             }
             for (p in batch) {

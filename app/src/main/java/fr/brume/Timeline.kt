@@ -91,9 +91,10 @@ object Timeline {
         while (i < list.size) {
             // Petits lots : le verrou est relâché souvent, la carte et le GPS restent fluides
             val end = minOf(i + 100, list.size)
-            synchronized(Fog.lock) {
-                val out = IntBuf()
-                for (k in i until end) {
+            for (k in i until end) {
+                // Un point à la fois sous verrou : un long trajet relié ne bloque jamais la carte
+                synchronized(Fog.lock) {
+                    val out = IntBuf()
                     val p = list[k]
                     val q = prev
                     // Points espacés de quelques minutes : on relie si l'écart est plausible
@@ -105,8 +106,8 @@ object Timeline {
                     }
                     if (link) Fog.markPath(q!!, p, out) else Fog.markDisc(p.lat, p.lon, out)
                     prev = p
+                    Fog.countNew(out)
                 }
-                Fog.countNew(out)
             }
             for (k in i until end) {
                 val p = list[k]
