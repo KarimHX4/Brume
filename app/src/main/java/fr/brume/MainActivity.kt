@@ -343,7 +343,8 @@ class MainActivity : Activity() {
             cityPct.text = ""
             cityProg.visibility = View.GONE
         }
-        total.text = "${Fog.fmtArea(Fog.exploredArea())} dévoilés · $n ville${if (n > 1) "s" else ""}"
+        total.text = if (c != null) "${Fog.fmtArea(c.n * Fog.CELL * Fog.CELL)} dévoilés sur ${Fog.fmtArea(c.area)}"
+                     else "$n ville${if (n > 1) "s" else ""} découverte${if (n > 1) "s" else ""}"
 
         // État du GPS
         val good = on && m != null && m[2] <= Fog.maxAcc
@@ -461,7 +462,11 @@ class MainActivity : Activity() {
         val prefs = getSharedPreferences("brume", MODE_PRIVATE)
         val alpha = prefs.getBoolean("sortAlpha", false)
         val collator = java.text.Collator.getInstance(java.util.Locale.FRENCH).apply { strength = java.text.Collator.PRIMARY }
-        val list = if (alpha) byPct.sortedWith { a, b -> collator.compare(a.name, b.name) } else byPct
+        val sorted = if (alpha) byPct.sortedWith { a, b -> collator.compare(a.name, b.name) } else byPct
+        val favs = favorites()
+        // Favoris en tête, dans l'ordre de tri choisi
+        val list = sorted.filter { it.id in favs } + sorted.filter { it.id !in favs }
+        val nFav = list.count { it.id in favs }
 
         // Tuiles de résumé
         val tiles = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
@@ -498,7 +503,9 @@ class MainActivity : Activity() {
             })
             return
         }
-        list.forEach { c ->
+        list.forEachIndexed { pos, c ->
+            if (nFav > 0 && pos == 0) section("★ Favoris")
+            if (nFav > 0 && pos == nFav) section("Autres villes")
             val idx = rankOf[c.id] ?: 0   // le rang reste celui de l'avancement, même en tri alphabétique
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
@@ -525,6 +532,7 @@ class MainActivity : Activity() {
             line.addView(text(c.name, 16f, fg, true).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END },
                 LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
             line.addView(text(Fog.fmtPct(c.pct()), 16f, accent, true))
+            line.addView(starView(c.id), LinearLayout.LayoutParams(dp(36), dp(32)).apply { marginStart = dp(2) })
             col.addView(line)
             col.addView(text("${Fog.fmtArea(c.n * Fog.CELL * Fog.CELL)} sur ${Fog.fmtArea(c.area)}" +
                 (if (c.sub.isNotEmpty()) " · ${c.sub}" else ""), 12f, muted).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END })
@@ -541,7 +549,7 @@ class MainActivity : Activity() {
             panelBody.addView(row, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(8) })
 
         }
-        panelBody.addView(text("Touche une ville pour voir ses limites. Le % compare la surface dévoilée à la surface officielle de la commune (OpenStreetMap).", 12f, muted)
+        panelBody.addView(text("Touche une ville pour voir ses limites, l'étoile pour la mettre en favori. Le % compare la surface dévoilée à la surface officielle de la commune (OpenStreetMap).", 12f, muted)
             .apply { setPadding(dp(4), dp(8), dp(4), 0) })
     }
 
@@ -562,10 +570,36 @@ class MainActivity : Activity() {
         tiles.addView(statTile("${ds.size}", if (ds.size > 1) "arrondissements" else "arrondissement"), weighted().apply { marginStart = dp(8) })
         panelBody.addView(tiles, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(10) })
         settingRow("Voir sur la carte", "Cadrer la ville et afficher ses limites", null) { showCity(c) }
+        val fav = c.id in favorites()
+        settingRow(if (fav) "Retirer des favoris" else "Ajouter aux favoris",
+            if (fav) "La ville quitte le haut de ta liste" else "La ville restera en haut de ta liste", if (fav) "★" else "☆", if (fav) 0xFFFFD166.toInt() else fg) {
+            toggleFavorite(c.id); rebuildPanel()
+        }
         section("Arrondissements visités")
         for (d in ds) panelBody.addView(districtRow(d), LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(6) })
         panelBody.addView(text("Un arrondissement apparaît ici dès que tu y passes. Touche-le pour le voir sur la carte.", 12f, muted)
             .apply { setPadding(dp(4), dp(8), dp(4), 0) })
+    }
+
+    // ---------- Favoris ----------
+    private fun favorites(): Set<String> =
+        getSharedPreferences("brume", MODE_PRIVATE).getStringSet("favorites", emptySet()) ?: emptySet()
+
+    private fun toggleFavorite(id: String) {
+        val set = HashSet(favorites())
+        if (!set.remove(id)) set.add(id)
+        getSharedPreferences("brume", MODE_PRIVATE).edit().putStringSet("favorites", set).apply()
+    }
+
+    /** Étoile cliquable : ajoute ou retire la ville des favoris. */
+    private fun starView(id: String): View {
+        val on = id in favorites()
+        return text(if (on) "★" else "☆", 22f, if (on) 0xFFFFD166.toInt() else muted).apply {
+            gravity = Gravity.CENTER
+            contentDescription = if (on) "Retirer des favoris" else "Ajouter aux favoris"
+            isClickable = true
+            setOnClickListener { press(this); toggleFavorite(id); rebuildPanel() }
+        }
     }
 
     private fun districtRow(d: City): View {

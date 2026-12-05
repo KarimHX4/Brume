@@ -62,9 +62,11 @@
   .rank{width:30px;height:30px;border-radius:50%;display:grid;place-items:center;font-size:13px;font-weight:700;background:#2e3850;flex:none}
   .r1{background:#ffd166;color:#0b1220}.r2{background:#d7dee8;color:#0b1220}.r3{background:#e0a872;color:#0b1220}
   .item .c{flex:1;min-width:0} .item .top{display:flex;gap:8px;font-weight:700;font-size:16px}
-  .item .top span:first-child{flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis} .item .top span:last-child{color:var(--acc)}
+  .item .top span:first-child{flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis} .item .top span:nth-of-type(2){color:var(--acc)}
   .item small{display:block;color:var(--mut);font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
   .item .prog{height:5px}
+  .item .top .star{flex:none;width:32px;font-size:21px;line-height:1;color:var(--mut);padding:0;margin-left:2px}
+  .item .top .star.on{color:#ffd166}
   .seg{display:flex;background:var(--row);border-radius:12px;padding:3px;margin-bottom:10px}
   .seg button{flex:1;padding:7px 0;border-radius:10px;font-size:13px;font-weight:700;color:var(--mut)}
   .seg button.on{background:var(--acc);color:#0b1220}
@@ -527,7 +529,8 @@ function refreshUI(){
     $('cName').textContent = tracking ? (me ? 'Identification de la commune…' : 'Recherche de ta position…') : (totalCells ? 'Prêt à explorer' : 'Touche Explorer pour dissiper la brume');
     $('cPct').textContent = ''; $('cProg').style.display = 'none';
   }
-  $('cTotal').textContent = `${fmtArea(totalCells * CELL * CELL)} dévoilés · ${cities.size} ville${cities.size > 1 ? 's' : ''}`;
+  $('cTotal').textContent = c ? `${fmtArea(c.n * CELL * CELL)} dévoilés sur ${fmtArea(c.area)}`
+    : `${cities.size} ville${cities.size > 1 ? 's' : ''} découverte${cities.size > 1 ? 's' : ''}`;
   const g = $('gTxt'), d = $('gDot');
   if (!tracking){ g.textContent = 'GPS éteint'; d.style.background = 'var(--mut)'; g.style.color = ''; }
   else if (!me || gpsState === 'lost'){ g.textContent = 'Recherche…'; d.style.background = 'var(--warn)'; g.style.color = 'var(--warn)'; }
@@ -571,6 +574,9 @@ function renderCity(id){
     <div class="tile"><b>${fmtArea(c.n * CELL * CELL)}</b><small>dévoilés</small></div>
     <div class="tile"><b>${ds.length}</b><small>${ds.length > 1 ? 'arrondissements' : 'arrondissement'}</small></div></div>
     <button class="set" data-show="${esc(c.id)}"><div class="c"><b>Voir sur la carte</b><small>Cadrer la ville et afficher ses limites</small></div><span class="chev">›</span></button>
+    ${(S.favorites || []).includes(c.id)
+      ? `<button class="set" data-fav="${esc(c.id)}"><div class="c"><b style="color:#ffd166">Retirer des favoris</b><small>La ville quitte le haut de ta liste</small></div><span class="val" style="color:#ffd166">★</span></button>`
+      : `<button class="set" data-fav="${esc(c.id)}"><div class="c"><b>Ajouter aux favoris</b><small>La ville restera en haut de ta liste</small></div><span class="val">☆</span></button>`}
     <div class="sec">Arrondissements visités</div>`;
   for (const d of ds){
     const v = pct(d);
@@ -584,22 +590,28 @@ function renderCities(){
   $('shTitle').textContent = 'Mes villes';
   const byPct = [...cities.values()].sort((a, b) => pct(b) - pct(a));
   const rankOf = new Map(byPct.map((c, i) => [c.id, i]));
-  const list = S.sortAlpha ? [...byPct].sort((a, b) => a.name.localeCompare(b.name, 'fr', { sensitivity: 'base' })) : byPct;
+  const sorted = S.sortAlpha ? [...byPct].sort((a, b) => a.name.localeCompare(b.name, 'fr', { sensitivity: 'base' })) : byPct;
+  const favs = new Set(S.favorites || []);
+  // Favoris en tête, dans l'ordre de tri choisi
+  const list = [...sorted.filter(c => favs.has(c.id)), ...sorted.filter(c => !favs.has(c.id))];
+  const nFav = list.filter(c => favs.has(c.id)).length;
   let h = `<div class="tiles"><div class="tile"><b>${fmtArea(totalCells * CELL * CELL)}</b><small>dévoilés</small></div>
     <div class="tile"><b>${list.length}</b><small>${list.length > 1 ? 'villes' : 'ville'}</small></div>
     <div class="tile"><b>${byPct.length ? fmtPct(pct(byPct[0])) : '—'}</b><small>record</small></div></div>`;
   if (list.length > 1) h += `<div class="seg"><button data-sort="pct" class="${S.sortAlpha ? '' : 'on'}">Par avancement</button><button data-sort="alpha" class="${S.sortAlpha ? 'on' : ''}">A → Z</button></div>`;
   if (!list.length) h += `<div class="empty">Aucune ville pour l'instant.<br>Lance l'exploration et la première commune apparaîtra ici.</div>`;
-  list.forEach(c => {
-    const i = rankOf.get(c.id), v = pct(c);
+  list.forEach((c, pos) => {
+    if (nFav && pos === 0) h += '<div class="sec">★ Favoris</div>';
+    if (nFav && pos === nFav) h += '<div class="sec">Autres villes</div>';
+    const i = rankOf.get(c.id), v = pct(c), fav = favs.has(c.id);
     h += `<div class="item" data-id="${esc(c.id)}"><div class="rank ${i < 3 ? 'r' + (i + 1) : ''}">${i + 1}</div><div class="c">
-      <div class="top"><span>${esc(c.name)}</span><span>${fmtPct(v)}</span></div>
+      <div class="top"><span>${esc(c.name)}</span><span>${fmtPct(v)}</span><button class="star${fav ? ' on' : ''}" data-fav="${esc(c.id)}" aria-label="${fav ? 'Retirer des favoris' : 'Ajouter aux favoris'}">${fav ? '★' : '☆'}</button></div>
       <small>${fmtArea(c.n * CELL * CELL)} sur ${fmtArea(c.area)}${c.sub ? ' · ' + esc(c.sub) : ''}</small>
       <div class="prog"><i style="width:${Math.max(v, 0.5)}%"></i></div>
       ${visited(c).length ? `<div class="tog">${visited(c).length} arrondissement${visited(c).length > 1 ? 's visités' : ' visité'}  ›</div>` : ''}
       </div></div>`;
   });
-  if (list.length) h += `<div class="note">Touche une ville pour voir ses limites. Le % compare la surface dévoilée à la surface officielle de la commune (OpenStreetMap).</div>`;
+  if (list.length) h += `<div class="note">Touche une ville pour voir ses limites, l'étoile pour la mettre en favori. Le % compare la surface dévoilée à la surface officielle de la commune (OpenStreetMap).</div>`;
   $('shBody').innerHTML = h;
 }
 function setRow(title, sub, val, act, color){
@@ -636,6 +648,13 @@ function showArea(a){
   closeSheet(); banner(`${a.name} · ${fmtPct(pct(a))}`);
 }
 $('shBody').addEventListener('click', e => {
+  const fv = e.target.closest('[data-fav]');
+  if (fv){
+    e.stopPropagation();
+    const id = fv.dataset.fav, f = new Set(S.favorites || []);
+    f.has(id) ? f.delete(id) : f.add(id);
+    S.favorites = [...f]; saveSettings(); renderSheet(); return;
+  }
   const sb = e.target.closest('[data-sort]');
   if (sb){ S.sortAlpha = sb.dataset.sort === 'alpha'; saveSettings(); renderSheet(); return; }
   if (e.target.closest('.back')){ sheetMode = 'cities'; renderSheet(); return; }
